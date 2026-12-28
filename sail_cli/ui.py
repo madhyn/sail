@@ -863,6 +863,7 @@ class SailApp(App[None]):
     BINDINGS = [
         Binding("ctrl+o", "open_model_picker", "Model", priority=True),
         Binding("f2", "open_model_picker", "Model", priority=True),
+        Binding("ctrl+b", "open_launcher", "Menu", priority=True),
         Binding("ctrl+r", "open_rag_picker", "RAG", priority=True),
         Binding("ctrl+t", "toggle_tools", "Tools", priority=True),
         Binding("ctrl+a", "toggle_auto", "Auto", priority=True),
@@ -925,7 +926,7 @@ class SailApp(App[None]):
                 yield Static("> ", id="prompt-prefix", markup=False)
                 yield PromptInput(placeholder="pergunta, instrucao ou /help ...", id="prompt-input")
             yield Static(
-                "^O/F2 model  ^R rag  ^T tools  ^A auto  ^V colar  ^F buscar  ^Y copy  ^L clear  ^X stop  /help",
+                "^B menu  ^O/F2 model  ^R rag/lora  ^T tools  ^A auto  ^V colar  ^F buscar  ^Y copy  ^L clear  ^X stop",
                 id="shortcut-bar",
                 markup=False,
             )
@@ -1334,6 +1335,9 @@ class SailApp(App[None]):
             else:
                 self._add_err_msg(f"diretorio inexistente: {target_dir}")
             return
+        if cmd in ("/menu", "/home", "/launcher"):
+            self.action_open_launcher()
+            return
         if cmd == "/clear":
             self.action_clear_chat()
             return
@@ -1526,6 +1530,32 @@ class SailApp(App[None]):
         self.query_one("#chat-log", VerticalScroll).scroll_end(animate=False)
 
     # ---- Actions ----
+    def action_open_launcher(self) -> None:
+        if len(self.screen_stack) > 1 or self._busy:
+            return
+        self.push_screen(LauncherScreen(self), callback=self._after_launcher)
+
+    def action_open_lora_picker(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
+        loras = list_loras()
+        if not loras:
+            self._add_err_msg("nenhum LoRA configurado em ~/.config/sail/models.json")
+            return
+        items: list[tuple[str, Text]] = [
+            (str(lp), Text(f"{lp.stem}  (.safetensors)", style="#ff3b30" if str(lp) == self.session.rag_target else "#e8e8e8"))
+            for lp in loras
+        ]
+
+        def _done(choice: str | None) -> None:
+            if choice:
+                self.session.rag_target = choice
+                self._persist_state()
+                self._render_topbar()
+                self._add_sys_msg(f"lora selecionado: {os.path.splitext(os.path.basename(choice))[0]}")
+
+        self.push_screen(PickerModal("SELECT LORA TRAINING", items, self.session.rag_target), callback=_done)
+
     def action_open_model_picker(self) -> None:
         if len(self.screen_stack) > 1:
             return
@@ -1547,17 +1577,47 @@ class SailApp(App[None]):
             items.append((m.name, t))
 
         def _done(choice: str | None) -> None:
-            if choice and choice != self.session.model:
-                self.session.model = choice
+            if not choice:
+                return
+            changed = choice != self.session.model
+            self.session.model = choice
+            if choice == "lora-studio":
                 self._persist_state()
                 self._render_topbar()
                 self._add_sys_msg(f"modelo alterado: {choice}")
-                self.trigger_warmup(choice)
+                self.action_open_lora_picker()
+                return
+            if changed:
+                def _apply_model(clear_ctx: bool) -> None:
+                    self._persist_state()
+                    self._render_topbar()
+                    if clear_ctx:
+                        self.run_worker(self.action_clear_chat())
+                    self._add_sys_msg(f"modelo alterado: {choice}")
+                    self.trigger_warmup(choice)
+
+                if self.session.messages:
+                    opts = [
+                        ("yes", Text("Sim — limpar contexto e iniciar conversa nova", style="#ff3b30")),
+                        ("no", Text("Nao — manter historico atual", style="#e8e8e8")),
+                    ]
+                    self.push_screen(
+                        PickerModal("Gostaria de limpar o contexto antes de iniciar o novo modelo?", opts, "yes"),
+                        callback=lambda ans: _apply_model(ans == "yes"),
+                    )
+                else:
+                    _apply_model(False)
 
         self.push_screen(PickerModal("SELECT OLLAMA MODEL", items, self.session.model), callback=_done)
 
     def action_open_rag_picker(self) -> None:
         if len(self.screen_stack) > 1:
+            return
+        if self.session.model == "lora-studio":
+            self.action_open_lora_picker()
+            return
+        if is_media_model(self.session.model):
+            self._add_sys_msg(f"o modelo '{self.session.model}' nao usa RAG (use ^B para voltar ao menu).")
             return
         profiles = list_rag_profiles()
         items: list[tuple[str, Text]] = []

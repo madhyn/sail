@@ -31,6 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--top-k", type=int, default=None, help="Override RAG top-K chunks (default 5)")
     p.add_argument("-p", "--prompt", default=None, help="One-shot headless mode (prints to stdout and exits)")
     p.add_argument("--boat", action="store_true", help="Play full-resolution 52x52 reconstructed ASCII ship animation (92 frames)")
+    p.add_argument("--index-rag", default=None, metavar="DIR", help="Index local folder (.txt/.md/.py/.pdf) into a SQLite FTS5 RAG db")
     return p
 
 
@@ -121,6 +122,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.boat:
         from .boat_anim import play_full_animation
         return play_full_animation()
+    if args.index_rag:
+        from .rag_indexer import index_directory
+        return index_directory(args.index_rag)
     state = load_state()
 
     if args.num_ctx:

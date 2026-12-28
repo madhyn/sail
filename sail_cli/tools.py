@@ -186,11 +186,48 @@ def _human_size(n: int) -> str:
     return f"{n / 1024 ** 3:.1f}G"
 
 
+_GUI_APPS = {
+    "discord", "spotify", "firefox", "google-chrome", "chromium", "dolphin",
+    "kate", "steam", "obs", "blender", "vlc", "gimp", "inkscape", "kdenlive",
+    "rpcs3", "code", "zenity", "kcalc", "gnome-calculator",
+}
+
+
+def _should_detach_gui(cmd: str) -> bool:
+    if os.name == "nt":
+        return False
+    s = cmd.strip()
+    if not s or any(op in s for op in ("|", ";", "&&", "||", ">", "<")):
+        return False
+    toks = s.split()
+    prog = os.path.basename(toks[0]).lower()
+    if prog == "nohup":
+        return True
+    if prog in _GUI_APPS and not any(t in ("--version", "-v", "--help", "-h") for t in toks[1:]):
+        return True
+    return False
+
+
 def _exec_shell(args: dict[str, Any], cwd: str, cancel_event: threading.Event | None) -> tuple[bool, str]:
     cmd = str(args.get("command") or "").strip()
     if not cmd:
         return False, "error: empty command"
     timeout = max(1, min(600, _to_int(args.get("timeout"), 60)))
+
+    if _should_detach_gui(cmd):
+        try:
+            subprocess.Popen(
+                ["bash", "-lc", cmd],
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+            return True, "[exit 0] app iniciado desacoplado (permanece aberto ao fechar o sail)"
+        except Exception as exc:
+            return False, f"error starting detached app: {exc}"
 
     try:
         proc = subprocess.Popen(
